@@ -863,8 +863,12 @@ async function loadTemplatesTab() {
 
 function formatDoc(cmd) {
     if (cmd === 'createLink') {
-        const url = prompt("Enter URL (e.g. https://calendly.com/varun-bhardwaj):");
+        let url = prompt("Enter URL (e.g. https://linkedin.com/in/your-profile):");
         if (url) {
+            url = url.trim();
+            if (url && !/^(https?:\/\/|mailto:)/i.test(url)) {
+                url = "https://" + url;
+            }
             document.execCommand(cmd, false, url);
         }
     } else {

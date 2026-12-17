@@ -13,9 +13,11 @@ def get_smtp_ipv4_host() -> str:
 
 import re
 import os
+import ipaddress
 import sqlite3
 import threading
 from datetime import datetime
+from urllib.parse import quote, urlparse
 import smtplib
 from email.mime.base import MIMEBase
 from email.mime.multipart import MIMEMultipart
@@ -23,23 +25,54 @@ from email.mime.text import MIMEText
 from email import encoders
 from backend.database import get_db, DB_PATH
 
+
+def is_public_trackable_url(url: str) -> bool:
+    """Return True only when public_url is a non-local address reachable from external devices."""
+    if not url or not isinstance(url, str):
+        return False
+    try:
+        parsed = urlparse(url.strip())
+    except Exception:
+        return False
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return False
+
+    host = parsed.hostname.lower().strip("[]")
+    if host in ("localhost", "127.0.0.1", "0.0.0.0", "::1") or host.endswith(".local"):
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
+            return False
+    except ValueError:
+        pass
+    return True
+
+
 def inject_tracking(body_html: str, public_url: str, schedule_id: int) -> str:
-    public_url_clean = public_url.rstrip("/")
-    
+    # Do not wrap links or inject tracking pixels with localhost/private URLs,
+    # otherwise recipients (and mobile devices) cannot open hyperlinks in the email.
+    if not is_public_trackable_url(public_url):
+        return body_html
+
+    public_url_clean = public_url.strip().rstrip("/")
+
     def repl_link(match):
-        url = match.group(1)
+        quote_char = match.group(1)
+        url = match.group(2)
         if "/api/track/" in url or not (url.startswith("http://") or url.startswith("https://")):
             return match.group(0)
-        return f'href="{public_url_clean}/api/track/click/{schedule_id}?dest={url}"'
-        
-    body_tracked = re.sub(r'href="([^"]+)"', repl_link, body_html)
-    
+        encoded_dest = quote(url, safe="")
+        return f'href={quote_char}{public_url_clean}/api/track/click/{schedule_id}?dest={encoded_dest}{quote_char}'
+
+    body_tracked = re.sub(r'href=(["\'])([^"\']+)\1', repl_link, body_html, flags=re.IGNORECASE)
+
     pixel_html = f'<img src="{public_url_clean}/api/track/open/{schedule_id}" width="1" height="1" style="display:none;" />'
     if "</body>" in body_tracked:
         body_tracked = body_tracked.replace("</body>", f"{pixel_html}</body>")
     else:
         body_tracked += pixel_html
-        
+
     return body_tracked
 
 STOP_STATUSES = ["Replied", "Call Booked", "Closed"]
