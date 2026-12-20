@@ -44,8 +44,9 @@ function updateTime() {
     const timeBadge = document.getElementById("current-time-badge");
     if (timeBadge) {
         const now = new Date();
-        const formatted = now.toISOString().replace("T", " ").substring(0, 16);
-        timeBadge.textContent = formatted;
+        const hh = String(now.getHours()).padStart(2, "0");
+        const mm = String(now.getMinutes()).padStart(2, "0");
+        timeBadge.textContent = `${getLocalTodayISO()} ${hh}:${mm}`;
     }
 }
 
