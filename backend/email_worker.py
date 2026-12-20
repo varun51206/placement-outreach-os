@@ -16,7 +16,7 @@ import os
 import ipaddress
 import sqlite3
 import threading
-from datetime import datetime
+from datetime import datetime, timedelta
 from urllib.parse import quote, urlparse
 import smtplib
 from email.mime.base import MIMEBase
@@ -170,18 +170,71 @@ def set_user_sending_state(user_id: int, is_sending: bool, sent_count: int, tota
             "current_log": current_log
         }
 
+STAGE_RANKS = {
+    "initial": 0,
+    "initial_hr": 0,
+    "initial_non_hr": 0,
+    "f1": 1,
+    "f2": 2,
+    "f3": 3,
+    "f4": 4,
+}
+
+
+def get_stage_rank(step: str) -> int:
+    return STAGE_RANKS.get((step or "").strip().lower(), 5)
+
+
+def filter_due_rows_safely(conn, user_id: int, raw_rows, today: str):
+    """Ensure at most one eligible stage per lead is queued per batch/day in strict sequence order."""
+    eligible = []
+    seen_leads = set()
+    for r in raw_rows:
+        campaign_id = r["campaign_id"]
+        email_clean = r["email"].strip().lower()
+        lead_key = (campaign_id, email_clean)
+        if lead_key in seen_leads:
+            continue
+
+        cur_rank = get_stage_rank(r["stage_step"])
+        peer_rows = conn.execute("""
+            SELECT status, stage_step, last_sent_at
+            FROM schedule
+            WHERE user_id = ? AND campaign_id = ? AND LOWER(TRIM(email)) = ?
+        """, (user_id, campaign_id, email_clean)).fetchall()
+
+        already_sent_today = any(
+            p["status"] == "Sent" and (p["last_sent_at"] or "")[:10] == today
+            for p in peer_rows
+        )
+        if already_sent_today:
+            continue
+
+        earlier_unblocked = any(
+            get_stage_rank(p["stage_step"]) < cur_rank and p["status"] in ("Pending", "Failed")
+            for p in peer_rows
+        )
+        if earlier_unblocked:
+            continue
+
+        seen_leads.add(lead_key)
+        eligible.append(r)
+    return eligible
+
+
 def process_due_emails(user_id: int):
     # Initialize state
     set_user_sending_state(user_id, True, 0, 0, "Querying due emails...")
 
     conn = get_db()
     today = datetime.now().date().isoformat()
+    today_dt = datetime.strptime(today, "%Y-%m-%d").date()
     placeholders = ",".join(["?"] * len(STOP_STATUSES))
     
     # Query due rows strictly for this user_id
     query = f"""
         SELECT s.id, s.user_id, s.campaign_id, s.email, s.first_name, s.company, s.role,
-               s.custom_field_1, s.custom_field_2, s.target_type, s.stage_step,
+               s.custom_field_1, s.custom_field_2, s.target_type, s.stage_step, s.scheduled_date,
                u.sender_name, u.sender_phone, u.gmail_user, u.gmail_app_password, u.emergency_stop
         FROM schedule s
         JOIN settings u ON s.user_id = u.user_id
@@ -193,11 +246,14 @@ def process_due_emails(user_id: int):
               SELECT email FROM schedule 
               WHERE status IN ({placeholders}) AND user_id = s.user_id AND campaign_id = s.campaign_id
           )
-        ORDER BY s.scheduled_date ASC, s.id ASC
+        ORDER BY s.scheduled_date ASC,
+                 CASE s.stage_step WHEN 'initial' THEN 0 WHEN 'f1' THEN 1 WHEN 'f2' THEN 2 WHEN 'f3' THEN 3 WHEN 'f4' THEN 4 ELSE 5 END ASC,
+                 s.id ASC
     """
     
     try:
-        rows = conn.execute(query, (user_id, today, *STOP_STATUSES)).fetchall()
+        raw_rows = conn.execute(query, (user_id, today, *STOP_STATUSES)).fetchall()
+        rows = filter_due_rows_safely(conn, user_id, raw_rows, today)
     except sqlite3.OperationalError as e:
         err_msg = f"Database Error: {e}"
         print(f"[Worker] {err_msg}")
@@ -332,6 +388,28 @@ def process_due_emails(user_id: int):
                 SET status = ?, last_sent_at = ?, notes = ? 
                 WHERE id = ?
             """, (status_val, sent_ts, msg, row_id))
+
+            # If this stage was scheduled in the past and sent today, preserve follow-up gaps
+            # by shifting later Pending stages for this lead forward by the delay.
+            if ok and row["scheduled_date"] and row["scheduled_date"] < today:
+                try:
+                    orig_dt = datetime.strptime(row["scheduled_date"], "%Y-%m-%d").date()
+                    delay_days = (today_dt - orig_dt).days
+                    if delay_days > 0:
+                        cur_rank = get_stage_rank(stage_step)
+                        future_rows = conn.execute("""
+                            SELECT id, stage_step, scheduled_date
+                            FROM schedule
+                            WHERE user_id = ? AND campaign_id = ? AND LOWER(TRIM(email)) = ? AND status = 'Pending'
+                        """, (user_id, campaign_id, to_email.strip().lower())).fetchall()
+                        for fr in future_rows:
+                            if get_stage_rank(fr["stage_step"]) > cur_rank and fr["scheduled_date"]:
+                                f_dt = datetime.strptime(fr["scheduled_date"], "%Y-%m-%d").date()
+                                new_f_date = (f_dt + timedelta(days=delay_days)).isoformat()
+                                conn.execute("UPDATE schedule SET scheduled_date = ? WHERE id = ?", (new_f_date, fr["id"]))
+                except Exception as shift_ex:
+                    print(f"[Worker] Error shifting follow-up dates: {shift_ex}")
+
             conn.commit()
             
             # Sync to applications tracker if sent successfully

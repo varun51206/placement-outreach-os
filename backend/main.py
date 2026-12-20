@@ -483,6 +483,58 @@ def clear_schedule(campaign_id: str, user = Depends(get_current_user)):
     conn.close()
     return {"message": f"Queue for campaign '{campaign_id}' has been cleared"}
 
+@app.post("/api/schedule/reschedule-overdue")
+def reschedule_overdue_leads(campaign_id: str, user = Depends(get_current_user)):
+    conn = get_db()
+    today_dt = datetime.now().date()
+    today_str = today_dt.isoformat()
+
+    overdue_emails = conn.execute("""
+        SELECT DISTINCT LOWER(TRIM(email)) AS email_key
+        FROM schedule
+        WHERE user_id = ? AND campaign_id = ? AND status = 'Pending' AND scheduled_date < ?
+    """, (user["id"], campaign_id, today_str)).fetchall()
+
+    updated_leads = 0
+    updated_rows = 0
+
+    for item in overdue_emails:
+        email_key = item["email_key"]
+        pending_rows = conn.execute("""
+            SELECT id, scheduled_date
+            FROM schedule
+            WHERE user_id = ? AND campaign_id = ? AND LOWER(TRIM(email)) = ? AND status = 'Pending'
+            ORDER BY scheduled_date ASC, id ASC
+        """, (user["id"], campaign_id, email_key)).fetchall()
+
+        if not pending_rows or not pending_rows[0]["scheduled_date"]:
+            continue
+
+        earliest_dt = datetime.strptime(pending_rows[0]["scheduled_date"], "%Y-%m-%d").date()
+        if earliest_dt >= today_dt:
+            continue
+
+        delta_days = (today_dt - earliest_dt).days
+        updated_leads += 1
+        for pr in pending_rows:
+            if not pr["scheduled_date"]:
+                continue
+            old_dt = datetime.strptime(pr["scheduled_date"], "%Y-%m-%d").date()
+            new_dt = (old_dt + timedelta(days=delta_days)).isoformat()
+            conn.execute("UPDATE schedule SET scheduled_date = ? WHERE id = ?", (new_dt, pr["id"]))
+            updated_rows += 1
+
+    conn.commit()
+    conn.close()
+
+    if updated_leads == 0:
+        return {"message": "No past-due pending leads found to reschedule.", "updated_leads": 0, "updated_rows": 0}
+    return {
+        "message": f"Rescheduled {updated_leads} past-due lead(s) ({updated_rows} emails) to start from {today_str}.",
+        "updated_leads": updated_leads,
+        "updated_rows": updated_rows,
+    }
+
 @app.post("/api/schedule/sync-replies")
 def sync_replies(user = Depends(get_current_user)):
     res = sync_user_replies(user["id"])

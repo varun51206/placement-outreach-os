@@ -6,6 +6,15 @@ let currentTab = "dashboard";
 // Spreadsheet Grid default configuration
 let currentGridCampaign = "finance";
 let gridData = [];
+let userEditedStartDate = false;
+
+function getLocalTodayISO() {
+    const now = new Date();
+    const year = now.getFullYear();
+    const month = String(now.getMonth() + 1).padStart(2, "0");
+    const day = String(now.getDate()).padStart(2, "0");
+    return `${year}-${month}-${day}`;
+}
 
 // Templates cache
 let templatesData = {};
@@ -349,10 +358,18 @@ function loadLeadsGrid() {
     const campaignId = document.getElementById("lead-campaign-select").value;
     currentGridCampaign = campaignId;
     
-    // Reset date to today's date if not set
+    // Always default Outreach Start Date to local today unless manually changed in this session
     const dateInput = document.getElementById("lead-start-date");
-    if (!dateInput.value) {
-        dateInput.value = new Date().toISOString().substring(0, 10);
+    if (dateInput) {
+        if (!dateInput.dataset.boundChangeListener) {
+            dateInput.addEventListener("change", () => {
+                userEditedStartDate = true;
+            });
+            dateInput.dataset.boundChangeListener = "true";
+        }
+        if (!userEditedStartDate || !dateInput.value) {
+            dateInput.value = getLocalTodayISO();
+        }
     }
     
     // Set headers
@@ -536,6 +553,12 @@ async function bulkSaveLeads() {
         return;
     }
 
+    const localToday = getLocalTodayISO();
+    if (startDate < localToday) {
+        const proceedPast = confirm(`Warning: Outreach Start Date (${startDate}) is in the past (today is ${localToday}).\n\nScheduling with a past date can make both initial and follow-up stages due immediately. Do you still want to continue?`);
+        if (!proceedPast) return;
+    }
+
     if (warnings.length > 0) {
         const proceed = confirm("Warnings found in your leads list:\n\n" + warnings.join("\n") + "\n\nDo you still want to save and generate schedules?");
         if (!proceed) return;
@@ -558,6 +581,9 @@ async function bulkSaveLeads() {
         const data = await res.json();
         if (res.ok) {
             alert(`Schedule generated successfully: ${data.message}`);
+            userEditedStartDate = false;
+            const dateInput = document.getElementById("lead-start-date");
+            if (dateInput) dateInput.value = getLocalTodayISO();
             clearGrid();
             refreshScheduleQueue();
             loadDashboardStats();
@@ -682,6 +708,28 @@ async function forceUpdateStatus(email, nextStatus) {
         }
     } catch (e) {
         alert("Failed to update status: " + e.message);
+    }
+}
+
+async function rescheduleOverdueLeads() {
+    const todayStr = getLocalTodayISO();
+    if (!confirm(`Shift all past-due Pending schedules in ${currentGridCampaign} so their earliest Pending stage starts today (${todayStr})?\n\nAlready Sent emails and future dates will NOT be modified.`)) return;
+    
+    try {
+        const res = await fetch(`${API_BASE}/api/schedule/reschedule-overdue?campaign_id=${currentGridCampaign}`, {
+            method: "POST",
+            headers: getAuthHeaders()
+        });
+        const data = await res.json();
+        if (res.ok) {
+            alert(data.message);
+            refreshScheduleQueue();
+            loadDashboardStats();
+        } else {
+            alert("Error rescheduling leads: " + (data.detail || "Unknown error"));
+        }
+    } catch (e) {
+        alert("Error rescheduling leads: " + e.message);
     }
 }
 

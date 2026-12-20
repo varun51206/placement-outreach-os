@@ -224,7 +224,7 @@
                         </div>
                         <div class="form-group flex-1">
                             <label for="lead-start-date">Outreach Start Date</label>
-                            <input type="date" id="lead-start-date">
+                            <input type="date" id="lead-start-date" autocomplete="off">
                         </div>
                         <div class="form-group flex-1">
                             <label>&nbsp;</label>
@@ -264,6 +264,7 @@
                         <div class="card-header-actions" style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
                             <input type="text" id="queue-search-input" oninput="filterQueueTable()" placeholder="🔍 Search emails/names..." style="width: 180px; padding: 6px 12px; font-size: 0.8rem; height: 32px; background: rgba(15, 23, 42, 0.8); border: 1px solid var(--border-color); border-radius: 8px; color: white;">
                             <button class="btn btn-secondary btn-sm" id="sync-replies-btn" onclick="syncGmailReplies()">📥 Sync Replies via Gmail</button>
+                            <button class="btn btn-secondary btn-sm" onclick="rescheduleOverdueLeads()" title="Shift pending past-due leads (like ones accidentally scheduled on an older date) so they start today without touching already Sent mails">📅 Shift Past-Due Dates to Today</button>
                             <button class="btn btn-secondary btn-sm" onclick="refreshScheduleQueue()">🔄 Refresh Queue</button>
                             <button id="queue-send-btn" class="btn btn-primary btn-sm" onclick="triggerManualSend()">🚀 Start Sending Due Mails</button>
                         </div>
